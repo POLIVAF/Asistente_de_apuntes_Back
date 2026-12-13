@@ -1,0 +1,13 @@
+{
+  "version": "0.2.1",
+  "defaults": {},
+  "configurations": [
+    {
+      "type": "default",
+      "name": "Back (puerto 8000)",
+      "project": ".venv\\Scripts\\python.exe",
+      "args": [ "run.py" ],
+      "currentDir": "${workspaceRoot}"
+    }
+  ]
+}

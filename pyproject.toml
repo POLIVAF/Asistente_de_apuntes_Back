@@ -1,0 +1,20 @@
+[project]
+name = "asistente-de-apuntes"
+version = "0.1.0"
+description = "Backend que responde preguntas sobre los apuntes de los cursos usando Claude"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.20",
+    "fastapi>=0.168",
+    "uvicorn[standard]>=0.30",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
