@@ -68,6 +68,13 @@ Para seguir una conversación, envía el `conversacion_id` que devolvió la resp
 
 Detalles de la llamada a Claude: caché de prompts automática (`cache_control`) para reutilizar system + herramientas entre pasos, y fallback del lado del servidor (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`): si el modelo rechaza una solicitud por sus filtros de seguridad, la API la reintenta en otro modelo.
 
+## Seguridad
+- Solo escucha en `127.0.0.1`: nadie de la red puede conectarse.
+- `TrustedHostMiddleware` acepta solo `Host: localhost` o `127.0.0.1` (protege de *DNS rebinding*: una web maliciosa no puede usar tu back para gastar créditos).
+- Preguntas de hasta 4.000 caracteres, máximo 10 pasos por pregunta y como mucho 100 conversaciones en memoria (`MAX_CONVERSACIONES`).
+- Herramientas solo de lectura y rutas tomadas del índice de cursos (sin *path traversal*). La clave va en `.env.local`, fuera de git.
+- No tiene usuarios ni límite de peticiones: **no publicarlo en internet** tal como está.
+
 ## Pruebas
 
 ```powershell

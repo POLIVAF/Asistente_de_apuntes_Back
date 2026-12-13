@@ -3,6 +3,7 @@ from functools import lru_cache
 
 import anthropic
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
 from .agente import Agente
@@ -10,6 +11,11 @@ from .config import cargar_config
 from .notas import RepositorioNotas
 
 app = FastAPI(title="Asistente de apuntes", version="0.1.0")
+
+# Contra DNS rebinding: una web maliciosa podría hacer que el navegador llame a 127.0.0.1:8000
+# usando su propio dominio. Solo se aceptan peticiones dirigidas a este equipo.
+HOSTS_PERMITIDOS = ["localhost", "127.0.0.1"]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS_PERMITIDOS)
 
 SIN_CREDENCIALES = "Sin credenciales de Claude: ejecuta `ant auth login` o define ANTHROPIC_API_KEY en .env.local."
 

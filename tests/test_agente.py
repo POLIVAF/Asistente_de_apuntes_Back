@@ -55,3 +55,16 @@ def test_limite_de_pasos(repo, config):
     cliente = ClienteFalso([pedir() for _ in range(config.max_pasos)])
     r = Agente(cliente, repo, config).preguntar("x")
     assert r.motivo_fin == "max_pasos" and len(cliente.llamadas) == config.max_pasos
+
+
+def test_limita_conversaciones_en_memoria(repo, config, monkeypatch):
+    monkeypatch.setattr("app.agente.MAX_CONVERSACIONES", 2)
+    cliente = ClienteFalso([respuesta("end_turn", bloque_texto(f"r{i}")) for i in range(4)])
+    agente = Agente(cliente, repo, config)
+    primera = agente.preguntar("uno").conversacion_id
+    segunda = agente.preguntar("dos").conversacion_id
+    agente.preguntar("sigue", segunda)  # usar la segunda la deja como la más reciente
+    tercera = agente.preguntar("tres").conversacion_id
+    assert list(agente.conversaciones) == [segunda, tercera]
+    with pytest.raises(KeyError):
+        agente.preguntar("vuelve", primera)

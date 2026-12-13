@@ -1,5 +1,6 @@
 """Bucle del agente (lección "El bucle del agente explicado"): enviar, ejecutar herramientas, repetir."""
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import anthropic
@@ -46,20 +47,29 @@ class Respuesta:
     uso: Uso = field(default_factory=Uso)
 
 
+# Tope de conversaciones en memoria, para que muchas preguntas nuevas no llenen la RAM.
+MAX_CONVERSACIONES = 100
+
+
 class Agente:
     def __init__(self, cliente: anthropic.Anthropic, repo: RepositorioNotas, config: Config):
         self.cliente = cliente
         self.repo = repo
         self.config = config
         # Conversaciones en memoria: se pierden al reiniciar (para persistirlas hace falta BD).
-        self.conversaciones: dict[str, list] = {}
+        # Se guardan como máximo MAX_CONVERSACIONES; al pasarse se descarta la usada hace más tiempo.
+        self.conversaciones: OrderedDict[str, list] = OrderedDict()
 
     def preguntar(self, pregunta: str, conversacion_id: str | None = None) -> Respuesta:
         if conversacion_id is None:
             conversacion_id = uuid.uuid4().hex
             self.conversaciones[conversacion_id] = []
+            while len(self.conversaciones) > MAX_CONVERSACIONES:
+                self.conversaciones.popitem(last=False)
         elif conversacion_id not in self.conversaciones:
             raise KeyError(f"No existe la conversación {conversacion_id!r}")
+        else:
+            self.conversaciones.move_to_end(conversacion_id)
 
         # Copia de trabajo: solo se guarda si el turno termina bien.
         mensajes = list(self.conversaciones[conversacion_id])
