@@ -1,9 +1,13 @@
 """API web del Asistente de apuntes. Documentación interactiva en /docs."""
+import json
+import logging
 from functools import lru_cache
+from itertools import chain
 
 import anthropic
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agente import Agente
@@ -79,26 +83,25 @@ def recargar(repo: RepositorioNotas = Depends(obtener_repo)):
     return {"cursos": len(repo.cursos())}
 
 
-@app.post("/preguntar")
-def preguntar(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
-    """Pregunta en lenguaje natural sobre los apuntes. Consume créditos de la API de Claude."""
-    try:
-        r = agente.preguntar(datos.pregunta, datos.conversacion_id)
-    except KeyError as e:
-        raise HTTPException(404, str(e.args[0])) from e
-    except anthropic.AuthenticationError as e:
-        raise HTTPException(401, SIN_CREDENCIALES) from e
-    except TypeError as e:
+def _error_http(e: Exception) -> HTTPException | None:
+    """Traduce los errores del agente y del SDK a respuestas HTTP con un mensaje claro."""
+    if isinstance(e, KeyError):
+        return HTTPException(404, str(e.args[0]))
+    if isinstance(e, anthropic.AuthenticationError):
+        return HTTPException(401, SIN_CREDENCIALES)
+    if isinstance(e, TypeError) and "authentication" in str(e):
         # El SDK lanza TypeError cuando no encuentra ninguna credencial configurada.
-        if "authentication" not in str(e):
-            raise
-        raise HTTPException(401, SIN_CREDENCIALES) from e
-    except anthropic.RateLimitError as e:
-        raise HTTPException(429, "Límite de uso de la API alcanzado; intenta más tarde.") from e
-    except anthropic.APIStatusError as e:
-        raise HTTPException(502, f"Error de la API de Claude ({e.status_code}): {e.message}") from e
-    except anthropic.APIConnectionError as e:
-        raise HTTPException(503, "No se pudo conectar con la API de Claude.") from e
+        return HTTPException(401, SIN_CREDENCIALES)
+    if isinstance(e, anthropic.RateLimitError):
+        return HTTPException(429, "Límite de uso de la API alcanzado; intenta más tarde.")
+    if isinstance(e, anthropic.APIStatusError):
+        return HTTPException(502, f"Error de la API de Claude ({e.status_code}): {e.message}")
+    if isinstance(e, anthropic.APIConnectionError):
+        return HTTPException(503, "No se pudo conectar con la API de Claude.")
+    return None
+
+
+def _como_json(r) -> dict:
     return {
         "conversacion_id": r.conversacion_id,
         "respuesta": r.respuesta,
@@ -107,3 +110,44 @@ def preguntar(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
         "herramientas_usadas": r.herramientas_usadas,
         "uso": vars(r.uso),
     }
+
+
+@app.post("/preguntar")
+def preguntar(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
+    """Pregunta en lenguaje natural sobre los apuntes. Consume créditos de la API de Claude."""
+    try:
+        r = agente.preguntar(datos.pregunta, datos.conversacion_id)
+    except Exception as e:
+        http = _error_http(e)
+        if http is None:
+            raise
+        raise http from e
+    return _como_json(r)
+
+
+@app.post("/preguntar/en-vivo")
+def preguntar_en_vivo(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
+    """Igual que /preguntar, pero responde con eventos (Server-Sent Events) mientras el agente trabaja:
+    inicio, paso, texto, herramienta, fin o error. Consume créditos de la API de Claude."""
+    eventos = agente.preguntar_en_vivo(datos.pregunta, datos.conversacion_id)
+    try:
+        primero = next(eventos)  # valida la conversación antes de abrir el flujo (404 normal)
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0])) from e
+
+    def flujo():
+        try:
+            for evento in chain([primero], eventos):
+                if evento["tipo"] == "fin":
+                    evento = {"tipo": "fin", **_como_json(evento["resultado"])}
+                yield f"data: {json.dumps(evento, ensure_ascii=False)}\n\n"
+        except Exception as e:  # el flujo ya empezó: el error viaja como un evento más
+            http = _error_http(e)
+            if http is None:
+                logging.exception("Error inesperado en /preguntar/en-vivo")
+                http = HTTPException(500, "Error inesperado en el back.")
+            error = {"tipo": "error", "estado": http.status_code, "detalle": http.detail}
+            yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(flujo(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

@@ -53,6 +53,7 @@ uv run uvicorn app.main:app --reload --reload-dir app --port 8000
 | GET | `/buscar?q=...&curso=...` | Búsqueda por palabras clave | Gratis |
 | POST | `/recargar` | Relee las carpetas tras agregar notas | Gratis |
 | POST | `/preguntar` | `{"pregunta": "...", "conversacion_id": null}` → respuesta con citas | **Usa créditos de la API** |
+| POST | `/preguntar/en-vivo` | Igual, pero responde en vivo (Server-Sent Events): `inicio`, `paso`, `texto`, `herramienta`, `fin` o `error` | **Usa créditos de la API**; lo usa el chat del front |
 
 Para seguir una conversación, envía el `conversacion_id` que devolvió la respuesta anterior. Las conversaciones viven en memoria y se pierden al reiniciar.
 

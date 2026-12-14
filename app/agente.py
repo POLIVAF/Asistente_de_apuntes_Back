@@ -1,6 +1,7 @@
 """Bucle del agente (lección "El bucle del agente explicado"): enviar, ejecutar herramientas, repetir."""
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import anthropic
@@ -61,6 +62,18 @@ class Agente:
         self.conversaciones: OrderedDict[str, list] = OrderedDict()
 
     def preguntar(self, pregunta: str, conversacion_id: str | None = None) -> Respuesta:
+        """Responde de una vez (sin streaming)."""
+        for evento in self._turno(pregunta, conversacion_id, en_vivo=False):
+            if evento["tipo"] == "fin":
+                return evento["resultado"]
+        raise RuntimeError("El turno terminó sin resultado")
+
+    def preguntar_en_vivo(self, pregunta: str, conversacion_id: str | None = None) -> Iterator[dict]:
+        """Igual que preguntar, pero entrega eventos mientras trabaja (streaming):
+        inicio, paso, texto (fragmentos), herramienta y fin (con el resultado completo)."""
+        yield from self._turno(pregunta, conversacion_id, en_vivo=True)
+
+    def _turno(self, pregunta: str, conversacion_id: str | None, en_vivo: bool) -> Iterator[dict]:
         if conversacion_id is None:
             conversacion_id = uuid.uuid4().hex
             self.conversaciones[conversacion_id] = []
@@ -70,6 +83,7 @@ class Agente:
             raise KeyError(f"No existe la conversación {conversacion_id!r}")
         else:
             self.conversaciones.move_to_end(conversacion_id)
+        yield {"tipo": "inicio", "conversacion_id": conversacion_id}
 
         # Copia de trabajo: solo se guarda si el turno termina bien.
         mensajes = list(self.conversaciones[conversacion_id])
@@ -78,7 +92,8 @@ class Agente:
 
         for paso in range(1, self.config.max_pasos + 1):
             resultado.pasos = paso
-            respuesta = self.cliente.beta.messages.create(
+            yield {"tipo": "paso", "numero": paso}
+            parametros = dict(
                 model=self.config.modelo,
                 max_tokens=self.config.max_tokens,
                 system=SISTEMA,
@@ -89,35 +104,48 @@ class Agente:
                 betas=BETAS,
                 fallbacks="default",
             )
+            if en_vivo:
+                # Las entradas de las herramientas son cortas: no hace falta eager_input_streaming.
+                with self.cliente.beta.messages.stream(**parametros) as flujo:
+                    for evento in flujo:
+                        if evento.type == "content_block_delta" and evento.delta.type == "text_delta":
+                            yield {"tipo": "texto", "texto": evento.delta.text}
+                    respuesta = flujo.get_final_message()
+            else:
+                respuesta = self.cliente.beta.messages.create(**parametros)
             resultado.uso.sumar(respuesta.usage)
             resultado.motivo_fin = respuesta.stop_reason
+            contenido = _para_historial(respuesta.content)
             # Se devuelve el contenido sin cambios (incluye bloques de pensamiento).
-            mensajes.append({"role": "assistant", "content": respuesta.content})
+            mensajes.append({"role": "assistant", "content": contenido})
 
             if respuesta.stop_reason == "tool_use":
-                mensajes.append({"role": "user", "content": self._ejecutar_herramientas(respuesta, resultado)})
+                antes = len(resultado.herramientas_usadas)
+                mensajes.append({"role": "user", "content": self._ejecutar_herramientas(contenido, resultado)})
+                for usada in resultado.herramientas_usadas[antes:]:
+                    yield {"tipo": "herramienta", **usada}
                 continue
             if respuesta.stop_reason == "pause_turn":
                 continue
             if respuesta.stop_reason == "end_turn":
                 resultado.respuesta = _texto(respuesta)
                 self.conversaciones[conversacion_id] = mensajes
-                return resultado
-            if respuesta.stop_reason == "refusal":
+            elif respuesta.stop_reason == "refusal":
                 resultado.respuesta = "El modelo no pudo responder esta pregunta por sus políticas de seguridad."
-                return resultado
-            # max_tokens u otro motivo: se corta para no pagar la misma solicitud en bucle.
-            resultado.respuesta = _texto(respuesta) or f"Respuesta incompleta (motivo: {respuesta.stop_reason})."
-            return resultado
+            else:
+                # max_tokens u otro motivo: se corta para no pagar la misma solicitud en bucle.
+                resultado.respuesta = _texto(respuesta) or f"Respuesta incompleta (motivo: {respuesta.stop_reason})."
+            yield {"tipo": "fin", "resultado": resultado}
+            return
 
         resultado.motivo_fin = "max_pasos"
         resultado.respuesta = f"Se alcanzó el máximo de {self.config.max_pasos} pasos sin una respuesta final."
-        return resultado
+        yield {"tipo": "fin", "resultado": resultado}
 
-    def _ejecutar_herramientas(self, respuesta, resultado: Respuesta) -> list[dict]:
+    def _ejecutar_herramientas(self, contenido: list, resultado: Respuesta) -> list[dict]:
         # Todos los tool_result van juntos en un solo mensaje de usuario.
         bloques = []
-        for bloque in respuesta.content:
+        for bloque in contenido:
             if bloque.type != "tool_use":
                 continue
             entrada = bloque.input if isinstance(bloque.input, dict) else {}
@@ -132,3 +160,16 @@ class Agente:
 
 def _texto(respuesta) -> str:
     return "\n".join(b.text for b in respuesta.content if b.type == "text").strip()
+
+
+def _para_historial(contenido: list) -> list:
+    """Contenido del asistente listo para devolverlo a la API.
+
+    Si en streaming el modelo se cambió a mitad de respuesta (fallback), antes del último bloque
+    "fallback" solo se conserva el texto: el pensamiento y las llamadas a herramientas del intento
+    rechazado no se reenvían ni se ejecutan. Sin fallback, el contenido va sin cambios.
+    """
+    ultimo = max((i for i, b in enumerate(contenido) if b.type == "fallback"), default=None)
+    if ultimo is None:
+        return contenido
+    return [b for b in contenido[:ultimo] if b.type == "text"] + list(contenido[ultimo:])

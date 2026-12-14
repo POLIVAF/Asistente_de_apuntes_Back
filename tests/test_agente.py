@@ -68,3 +68,32 @@ def test_limita_conversaciones_en_memoria(repo, config, monkeypatch):
     assert list(agente.conversaciones) == [segunda, tercera]
     with pytest.raises(KeyError):
         agente.preguntar("vuelve", primera)
+
+
+def test_en_vivo_entrega_eventos(repo, config):
+    from types import SimpleNamespace as NS
+    cliente = ClienteFalso([
+        respuesta("tool_use", bloque_texto("Busco..."), bloque_herramienta("t1", "listar_cursos", {})),
+        respuesta("end_turn", bloque_texto("Hay dos cursos (Curso API — Lección 1).")),
+    ])
+    eventos = list(Agente(cliente, repo, config).preguntar_en_vivo("¿Qué cursos hay?"))
+    tipos = [e["tipo"] for e in eventos]
+    assert tipos[0] == "inicio" and tipos[-1] == "fin"
+    assert tipos.index("herramienta") < tipos.index("paso", 2)
+    texto_paso_2 = "".join(e["texto"] for e in eventos[tipos.index("paso", 2):] if e["tipo"] == "texto")
+    assert texto_paso_2 == "Hay dos cursos (Curso API — Lección 1)."
+    assert eventos[-1]["resultado"].respuesta == texto_paso_2
+    assert eventos[[i for i, t in enumerate(tipos) if t == "herramienta"][0]]["nombre"] == "listar_cursos"
+
+
+def test_fallback_a_mitad_no_reenvia_ni_ejecuta_lo_rechazado():
+    from types import SimpleNamespace as NS
+    from app.agente import _para_historial
+    pensar = NS(type="thinking")
+    vieja = NS(type="tool_use", id="viejo")
+    texto = NS(type="text", text="parcial")
+    marca = NS(type="fallback")
+    nueva = NS(type="tool_use", id="nuevo")
+    assert _para_historial([pensar, texto, vieja, marca, nueva]) == [texto, marca, nueva]
+    sin = [pensar, texto]
+    assert _para_historial(sin) is sin

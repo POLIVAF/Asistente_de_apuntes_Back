@@ -51,8 +51,33 @@ class ClienteFalso:
     def __init__(self, respuestas):
         self.respuestas = list(respuestas)
         self.llamadas = []
-        self.beta = NS(messages=NS(create=self._create))
+        self.beta = NS(messages=NS(create=self._create, stream=self._stream))
 
     def _create(self, **kwargs):
         self.llamadas.append({**kwargs, "messages": list(kwargs["messages"])})
         return self.respuestas.pop(0)
+
+    def _stream(self, **kwargs):
+        return FlujoFalso(self._create(**kwargs))
+
+
+class FlujoFalso:
+    """Imita el gestor de client.beta.messages.stream: emite el texto en fragmentos y luego el mensaje final."""
+
+    def __init__(self, mensaje):
+        self.mensaje = mensaje
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def __iter__(self):
+        for bloque in self.mensaje.content:
+            if bloque.type == "text":
+                for i in range(0, len(bloque.text), 5):
+                    yield NS(type="content_block_delta", delta=NS(type="text_delta", text=bloque.text[i:i + 5]))
+
+    def get_final_message(self):
+        return self.mensaje

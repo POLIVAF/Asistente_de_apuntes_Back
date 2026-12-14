@@ -45,3 +45,32 @@ def test_rechaza_host_ajeno(repo):
     cliente = TestClient(main.app, base_url="http://localhost")
     assert cliente.get("/salud", headers={"host": "atacante.example:8000"}).status_code == 400
     assert cliente.get("/salud", headers={"host": "127.0.0.1:8000"}).status_code == 200
+
+
+def _eventos(r):
+    import json
+    return [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]
+
+
+def test_preguntar_en_vivo(repo, config):
+    http = cliente_http(repo, config, [respuesta("end_turn", bloque_texto("Respuesta en vivo"))])
+    r = http.post("/preguntar/en-vivo", json={"pregunta": "¿Qué es MCP?"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    eventos = _eventos(r)
+    assert eventos[0]["tipo"] == "inicio"
+    assert "".join(e["texto"] for e in eventos if e["tipo"] == "texto") == "Respuesta en vivo"
+    assert eventos[-1]["tipo"] == "fin" and eventos[-1]["respuesta"] == "Respuesta en vivo"
+    assert eventos[-1]["conversacion_id"] == eventos[0]["conversacion_id"]
+    perdida = http.post("/preguntar/en-vivo", json={"pregunta": "x", "conversacion_id": "no-existe"})
+    assert perdida.status_code == 404
+
+
+def test_en_vivo_sin_credenciales_envia_evento_de_error(repo, config, monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    import anthropic
+    main.app.dependency_overrides[main.obtener_repo] = lambda: repo
+    main.app.dependency_overrides[main.obtener_agente] = lambda: Agente(anthropic.Anthropic(), repo, config)
+    r = TestClient(main.app, base_url="http://localhost").post("/preguntar/en-vivo", json={"pregunta": "hola"})
+    ultimo = _eventos(r)[-1]
+    assert ultimo["tipo"] == "error" and ultimo["estado"] == 401
