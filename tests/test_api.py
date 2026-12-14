@@ -47,6 +47,10 @@ def test_rechaza_host_ajeno(repo):
     assert cliente.get("/salud", headers={"host": "127.0.0.1:8000"}).status_code == 200
 
 
+def test_salud_informa_version_api(repo, config):
+    assert cliente_http(repo, config).get("/salud").json()["version_api"] >= 2
+
+
 def _eventos(r):
     import json
     return [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]

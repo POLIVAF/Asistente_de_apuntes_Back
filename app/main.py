@@ -40,10 +40,16 @@ class Pregunta(BaseModel):
     conversacion_id: str | None = Field(default=None, description="Para seguir una conversación anterior")
 
 
+# Sube cada vez que el back gana algo que el front necesita (2 = /preguntar/en-vivo). El front la
+# compara para avisar "reinicia el back" si quedó corriendo una versión anterior.
+VERSION_API = 2
+
+
 @app.get("/salud")
 def salud(repo: RepositorioNotas = Depends(obtener_repo)):
     cfg = cargar_config()
-    return {"estado": "ok", "cursos": len(repo.cursos()), "modelo": cfg.modelo, "esfuerzo": cfg.esfuerzo}
+    return {"estado": "ok", "cursos": len(repo.cursos()), "modelo": cfg.modelo, "esfuerzo": cfg.esfuerzo,
+            "version_api": VERSION_API}
 
 
 @app.get("/cursos")

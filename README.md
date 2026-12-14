@@ -40,6 +40,8 @@ uv run uvicorn app.main:app --reload --reload-dir app --port 8000
 
 **Desde Visual Studio (Abrir carpeta):** la configuración de inicio está en `.vs/launch.vs.json` y usa `run.py` con el Python de `.venv`. Elige **"Back (puerto 8000)"** en la lista de elementos de inicio y pulsa ▶. Si no aparece, haz clic derecho en `run.py` → **Establecer como elemento de inicio**. Antes debe existir `.venv` (`uv sync`).
 
+**Sin procesos colgados:** `run.py` usa `arranque.py` (con `psutil`, dependencia de desarrollo). Al arrancar, si el puerto 8000 lo ocupa un back anterior de esta carpeta que quedó abierto, lo cierra; si lo ocupa otro programa, no lo toca y avisa. Mientras corre, si se cierra el programa que lo inició (Visual Studio, la terminal), el back se cierra solo. `/salud` informa `version_api` para que el front avise si quedó corriendo una versión anterior.
+
 > Si Claude Code te avisa que su `/login` está por vencer o venció, ejecuta `/login` antes de seguir: si no, Claude Code puede pasar a usar la sesión de `ant auth login`, que factura en tu organización de Console.
 
 ## Endpoints
