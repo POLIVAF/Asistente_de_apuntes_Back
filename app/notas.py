@@ -2,6 +2,7 @@
 import logging
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,11 +42,12 @@ def leer_texto(ruta: Path) -> str:
 
 
 class RepositorioNotas:
-    """Carga el índice de lecciones desde disco. El contenido se lee al pedirlo."""
+    """Carga el índice de lecciones desde disco. El contenido se lee al pedirlo y la búsqueda lo recuerda."""
 
     def __init__(self, carpeta: Path):
         self.carpeta = carpeta
         self._lecciones: dict[str, list[Leccion]] = {}
+        self._leidas: dict[Path, tuple[tuple[int, int], str, Counter[str]]] = {}
         self.recargar()
 
     def recargar(self) -> None:
@@ -64,6 +66,7 @@ class RepositorioNotas:
                 if lecciones:
                     cursos[curso] = sorted(lecciones, key=lambda l: l.numero)
         self._lecciones = cursos
+        self._leidas = {}
 
     def cursos(self) -> list[dict]:
         return [{"curso": c, "lecciones": len(ls)} for c, ls in self._lecciones.items()]
@@ -83,6 +86,16 @@ class RepositorioNotas:
                                    "usa /recargar para actualizar la lista") from e
         raise KeyError(f"El curso {curso!r} no tiene la lección {numero}")
 
+    def _texto_y_palabras(self, ruta: Path) -> tuple[str, Counter[str]]:
+        """Texto de la nota y cuántas veces sale cada palabra. Solo vuelve a leerla si el archivo cambió."""
+        datos = ruta.stat()
+        version = (datos.st_mtime_ns, datos.st_size)
+        leida = self._leidas.get(ruta)
+        if leida is None or leida[0] != version:
+            texto = leer_texto(ruta)
+            leida = self._leidas[ruta] = (version, texto, Counter(palabras(texto)))
+        return leida[1], leida[2]
+
     def buscar(self, consulta: str, curso: str | None = None, limite: int = 8) -> list[dict]:
         """Búsqueda por palabras clave (el título pesa el triple). La etapa 3 la reemplaza por RAG."""
         terminos = set(palabras(consulta))
@@ -93,13 +106,12 @@ class RepositorioNotas:
         for c in cursos:
             for leccion in self.lecciones(c):
                 try:
-                    texto = leer_texto(leccion.ruta)
+                    texto, cuerpo = self._texto_y_palabras(leccion.ruta)
                 except OSError as e:  # borrado o bloqueado: se busca en el resto
                     logging.warning("No se pudo leer %s: %s", leccion.ruta, e)
                     continue
-                cuerpo = palabras(texto)
                 titulo = set(palabras(leccion.titulo))
-                puntaje = sum(cuerpo.count(t) for t in terminos) + 3 * len(terminos & titulo)
+                puntaje = sum(cuerpo[t] for t in terminos) + 3 * len(terminos & titulo)
                 if puntaje:
                     resultados.append((puntaje, leccion, texto))
         resultados.sort(key=lambda r: (-r[0], r[1].curso, r[1].numero))

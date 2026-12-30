@@ -1,5 +1,7 @@
 import pytest
 
+from app import notas
+
 
 def test_cursos_ignora_carpetas_sin_lecciones(repo):
     assert repo.cursos() == [{"curso": "Curso API", "lecciones": 2}, {"curso": "Curso MCP", "lecciones": 1}]
@@ -40,6 +42,23 @@ def test_un_archivo_borrado_no_rompe_la_busqueda(repo, carpeta):
     assert repo.buscar("input_schema") == []
     with pytest.raises(KeyError, match="recargar"):
         repo.leer("Curso API", 2)
+
+
+def test_buscar_no_vuelve_a_leer_lo_que_no_cambio(repo, monkeypatch):
+    leidas = []
+    original = notas.leer_texto
+    monkeypatch.setattr(notas, "leer_texto", lambda ruta: leidas.append(ruta) or original(ruta))
+    primera = repo.buscar("herramienta")
+    assert len(leidas) == 3
+    assert repo.buscar("herramienta") == primera
+    assert len(leidas) == 3
+
+
+def test_buscar_ve_una_nota_editada_sin_recargar(repo, carpeta):
+    assert repo.buscar("novedad") == []
+    (carpeta / "Curso API" / "Lección 2 - Herramientas.txt").write_text("Una novedad, otra novedad", encoding="utf-8")
+    assert [(r["leccion"], r["puntaje"]) for r in repo.buscar("novedad")] == [(2, 2)]
+    assert repo.buscar("input_schema") == []
 
 
 def test_nombres_con_tildes_separadas_como_en_mac(repo, carpeta):
