@@ -24,3 +24,30 @@ def test_buscar_sin_tildes_y_por_curso(repo):
     assert repo.buscar("herramienta", curso="Curso MCP") == []
     assert repo.buscar("stop_reason")[0]["leccion"] == 1
     assert repo.buscar("a de") == []  # palabras cortas no cuentan
+
+
+def test_un_archivo_que_no_es_utf8_no_rompe_la_busqueda(repo, carpeta):
+    (carpeta / "Curso API" / "Lección 3 - Antigua.txt").write_bytes("Una lección del Bloc de notas".encode("cp1252"))
+    repo.recargar()
+    assert repo.buscar("bloc")[0]["extracto"] == "Una lección del Bloc de notas"
+    assert repo.leer("Curso API", 3)[1] == "Una lección del Bloc de notas"
+    assert repo.buscar("stop_reason")[0]["leccion"] == 1
+
+
+def test_un_archivo_borrado_no_rompe_la_busqueda(repo, carpeta):
+    (carpeta / "Curso API" / "Lección 2 - Herramientas.txt").unlink()
+    assert repo.buscar("stop_reason")[0]["leccion"] == 1
+    assert repo.buscar("input_schema") == []
+    with pytest.raises(KeyError, match="recargar"):
+        repo.leer("Curso API", 2)
+
+
+def test_nombres_con_tildes_separadas_como_en_mac(repo, carpeta):
+    import unicodedata
+    curso = carpeta / unicodedata.normalize("NFD", "Introducción")
+    curso.mkdir()
+    (curso / unicodedata.normalize("NFD", "Lección 1 - Búsqueda.txt")).write_text("Hola MCP", encoding="utf-8")
+    repo.recargar()
+    assert {"curso": "Introducción", "lecciones": 1} in repo.cursos()
+    leccion, texto = repo.leer("Introducción", 1)
+    assert (leccion.titulo, texto) == ("Búsqueda", "Hola MCP")

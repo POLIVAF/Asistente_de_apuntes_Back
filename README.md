@@ -84,6 +84,8 @@ Detalles de la llamada a Claude: caché de prompts automática (`cache_control`)
 uv run pytest -q
 ```
 
+En GitHub corren solas en cada push a `main` y en cada pull request (`.github/workflows/pruebas.yml`).
+
 ## Próximas etapas
 2. Evaluación de prompts (20-30 preguntas con respuesta esperada).
 3. RAG con embeddings + BM25 y caché → **necesita BD** (SQLite o PostgreSQL con pgvector, a decidir).

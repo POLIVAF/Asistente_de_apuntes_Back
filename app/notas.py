@@ -1,4 +1,5 @@
 """Lectura de los apuntes: cada carpeta de curso tiene archivos "Lección N - Título.txt"."""
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -29,6 +30,16 @@ def palabras(texto: str) -> list[str]:
     return [p for p in re.findall(r"[a-z0-9_]+", normalizar(texto)) if len(p) > 2]
 
 
+def leer_texto(ruta: Path) -> str:
+    """Lee una nota en UTF-8 o, si no lo es, en la codificación antigua de Windows (Bloc de notas, ANSI)."""
+    datos = ruta.read_bytes()
+    try:
+        texto = datos.decode("utf-8")
+    except UnicodeDecodeError:
+        texto = datos.decode("cp1252", errors="replace")
+    return texto.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class RepositorioNotas:
     """Carga el índice de lecciones desde disco. El contenido se lee al pedirlo."""
 
@@ -43,13 +54,15 @@ class RepositorioNotas:
             for sub in sorted(self.carpeta.iterdir()):
                 if not sub.is_dir():
                     continue
+                # Mac guarda las tildes separadas de la letra (NFD): los nombres se unifican antes de comparar.
+                curso = unicodedata.normalize("NFC", sub.name)
                 lecciones = []
                 for archivo in sub.iterdir():
-                    m = PATRON_LECCION.match(archivo.name)
+                    m = PATRON_LECCION.match(unicodedata.normalize("NFC", archivo.name))
                     if m:
-                        lecciones.append(Leccion(sub.name, int(m.group(1)), m.group(2), archivo))
+                        lecciones.append(Leccion(curso, int(m.group(1)), m.group(2), archivo))
                 if lecciones:
-                    cursos[sub.name] = sorted(lecciones, key=lambda l: l.numero)
+                    cursos[curso] = sorted(lecciones, key=lambda l: l.numero)
         self._lecciones = cursos
 
     def cursos(self) -> list[dict]:
@@ -63,7 +76,11 @@ class RepositorioNotas:
     def leer(self, curso: str, numero: int) -> tuple[Leccion, str]:
         for leccion in self.lecciones(curso):
             if leccion.numero == numero:
-                return leccion, leccion.ruta.read_text(encoding="utf-8")
+                try:
+                    return leccion, leer_texto(leccion.ruta)
+                except FileNotFoundError as e:
+                    raise KeyError(f"El archivo de la lección {numero} de {curso!r} ya no existe; "
+                                   "usa /recargar para actualizar la lista") from e
         raise KeyError(f"El curso {curso!r} no tiene la lección {numero}")
 
     def buscar(self, consulta: str, curso: str | None = None, limite: int = 8) -> list[dict]:
@@ -75,7 +92,11 @@ class RepositorioNotas:
         resultados = []
         for c in cursos:
             for leccion in self.lecciones(c):
-                texto = leccion.ruta.read_text(encoding="utf-8")
+                try:
+                    texto = leer_texto(leccion.ruta)
+                except OSError as e:  # borrado o bloqueado: se busca en el resto
+                    logging.warning("No se pudo leer %s: %s", leccion.ruta, e)
+                    continue
                 cuerpo = palabras(texto)
                 titulo = set(palabras(leccion.titulo))
                 puntaje = sum(cuerpo.count(t) for t in terminos) + 3 * len(terminos & titulo)

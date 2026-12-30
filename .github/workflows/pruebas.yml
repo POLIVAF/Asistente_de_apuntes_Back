@@ -1,0 +1,21 @@
+# Corre las pruebas en cada push a main y en cada pull request.
+# Usan un cliente falso de Claude: no necesitan clave ni gastan créditos.
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest -q
