@@ -131,6 +131,22 @@ def preguntar(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
     return _como_json(r)
 
 
+class RespuestaEnVivo(StreamingResponse):
+    """Al terminar, o si el navegador corta (botón Detener), cierra el turno del agente y con él la
+    conexión con Claude. Starlette no cierra los generadores: quedaría abierta gastando créditos."""
+
+    def __init__(self, contenido, turno):
+        super().__init__(contenido, media_type="text/event-stream",
+                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        self.turno = turno
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.turno.close()
+
+
 @app.post("/preguntar/en-vivo")
 def preguntar_en_vivo(datos: Pregunta, agente: Agente = Depends(obtener_agente)):
     """Igual que /preguntar, pero responde con eventos (Server-Sent Events) mientras el agente trabaja:
@@ -144,6 +160,9 @@ def preguntar_en_vivo(datos: Pregunta, agente: Agente = Depends(obtener_agente))
     def flujo():
         try:
             for evento in chain([primero], eventos):
+                if evento["tipo"] == "latido":
+                    yield ": latido\n\n"  # comentario SSE: el front lo ignora
+                    continue
                 if evento["tipo"] == "fin":
                     evento = {"tipo": "fin", **_como_json(evento["resultado"])}
                 yield f"data: {json.dumps(evento, ensure_ascii=False)}\n\n"
@@ -155,5 +174,4 @@ def preguntar_en_vivo(datos: Pregunta, agente: Agente = Depends(obtener_agente))
             error = {"tipo": "error", "estado": http.status_code, "detalle": http.detail}
             yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(flujo(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return RespuestaEnVivo(flujo(), eventos)

@@ -1,6 +1,6 @@
 import pytest
 
-from app.agente import Agente
+from app.agente import CORTADA, DETENIDA, Agente
 from tests.conftest import ClienteFalso, bloque_herramienta, bloque_texto, respuesta
 
 
@@ -97,3 +97,78 @@ def test_fallback_a_mitad_no_reenvia_ni_ejecuta_lo_rechazado():
     assert _para_historial([pensar, texto, vieja, marca, nueva]) == [texto, marca, nueva]
     sin = [pensar, texto]
     assert _para_historial(sin) is sin
+
+
+def _textos(mensajes):
+    """(rol, texto) de cada mensaje, para comparar historiales sin importar el tipo de bloque."""
+    def texto(c):
+        return c if isinstance(c, str) else "".join(b["text"] if isinstance(b, dict) else b.text for b in c)
+    return [(m["role"], texto(m["content"])) for m in mensajes]
+
+
+def test_un_turno_detenido_queda_en_la_conversacion(repo, config):
+    cliente = ClienteFalso([respuesta("end_turn", bloque_texto("Uno, dos, tres.")), respuesta("end_turn", bloque_texto("Cuatro."))])
+    agente = Agente(cliente, repo, config)
+    turno = agente.preguntar_en_vivo("Cuenta")
+    cid = next(turno)["conversacion_id"]
+    assert next(e for e in turno if e["tipo"] == "texto")["texto"] == "Uno, "
+    turno.close()  # botón Detener
+    agente.preguntar("sigue", cid)
+    enviados = _textos(cliente.llamadas[1]["messages"])
+    assert enviados == [("user", "Cuenta"), ("assistant", f"Uno,\n\n{DETENIDA}"), ("user", "sigue")]
+
+
+def test_detener_tras_usar_una_herramienta_deja_un_historial_valido(repo, config):
+    cliente = ClienteFalso([
+        respuesta("tool_use", bloque_texto("Busco."), bloque_herramienta("t1", "listar_cursos", {})),
+        respuesta("end_turn", bloque_texto("ok")),
+    ])
+    agente = Agente(cliente, repo, config)
+    turno = agente.preguntar_en_vivo("¿Qué cursos hay?")
+    cid = next(turno)["conversacion_id"]
+    next(e for e in turno if e["tipo"] == "herramienta")
+    turno.close()
+    agente.preguntar("sigue", cid)
+    mensajes = cliente.llamadas[1]["messages"]
+    assert [m["role"] for m in mensajes] == ["user", "assistant", "user", "assistant", "user"]
+    assert mensajes[2]["content"][0]["tool_use_id"] == "t1"  # el tool_use conserva su tool_result
+    assert _textos(mensajes[3:4]) == [("assistant", DETENIDA)]  # sin repetir el texto del paso anterior
+
+
+def test_un_turno_detenido_no_pisa_otro_posterior(repo, config):
+    cliente = ClienteFalso([respuesta("end_turn", bloque_texto("primero")), respuesta("end_turn", bloque_texto("segundo"))])
+    agente = Agente(cliente, repo, config)
+    turno = agente.preguntar_en_vivo("a")
+    cid = next(turno)["conversacion_id"]
+    next(e for e in turno if e["tipo"] == "texto")
+    agente.preguntar("b", cid)  # llega antes de que se cierre el turno detenido
+    turno.close()
+    assert _textos(agente.conversaciones[cid]) == [("user", "b"), ("assistant", "segundo")]
+
+
+def test_una_respuesta_cortada_por_largo_queda_sin_bloques_a_medias(repo, config):
+    from types import SimpleNamespace as NS
+    cortada = respuesta("max_tokens", NS(type="thinking", thinking=""), bloque_texto("Parte uno"),
+                        bloque_herramienta("t1", "buscar_notas", {}))
+    cliente = ClienteFalso([cortada, respuesta("end_turn", bloque_texto("Parte dos"))])
+    agente = Agente(cliente, repo, config)
+    r = agente.preguntar("Explica")
+    assert r.respuesta == "Parte uno"
+    agente.preguntar("sigue", r.conversacion_id)
+    assert _textos(cliente.llamadas[1]["messages"]) == [
+        ("user", "Explica"), ("assistant", f"Parte uno\n\n{CORTADA}"), ("user", "sigue")]
+
+
+def test_el_limite_de_pasos_queda_en_la_conversacion(repo, config):
+    pedir = [respuesta("tool_use", bloque_herramienta(f"t{i}", "listar_cursos", {})) for i in range(config.max_pasos)]
+    cliente = ClienteFalso([*pedir, respuesta("end_turn", bloque_texto("ok"))])
+    agente = Agente(cliente, repo, config)
+    agente.preguntar("sigue", agente.preguntar("x").conversacion_id)
+    enviados = cliente.llamadas[-1]["messages"]
+    assert enviados[0]["content"] == "x" and enviados[-2]["role"] == "assistant"
+    assert enviados[-2]["content"].endswith(CORTADA)
+
+
+def test_un_rechazo_no_se_guarda(repo, config):
+    agente = Agente(ClienteFalso([respuesta("refusal", bloque_texto("no"))]), repo, config)
+    assert agente.conversaciones[agente.preguntar("x").conversacion_id] == []

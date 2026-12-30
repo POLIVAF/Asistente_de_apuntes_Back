@@ -51,6 +51,10 @@ class Respuesta:
 # Tope de conversaciones en memoria, para que muchas preguntas nuevas no llenen la RAM.
 MAX_CONVERSACIONES = 100
 
+# Aviso para Claude al final de un turno que no terminó, para que entienda un "sigue".
+DETENIDA = "[Respuesta interrumpida: el usuario la detuvo.]"
+CORTADA = "[Respuesta interrumpida: llegó al límite de largo o de pasos.]"
+
 
 class Agente:
     def __init__(self, cliente: anthropic.Anthropic, repo: RepositorioNotas, config: Config):
@@ -70,7 +74,7 @@ class Agente:
 
     def preguntar_en_vivo(self, pregunta: str, conversacion_id: str | None = None) -> Iterator[dict]:
         """Igual que preguntar, pero entrega eventos mientras trabaja (streaming):
-        inicio, paso, texto (fragmentos), herramienta y fin (con el resultado completo)."""
+        inicio, paso, texto (fragmentos), latido (sin contenido), herramienta y fin (con el resultado completo)."""
         yield from self._turno(pregunta, conversacion_id, en_vivo=True)
 
     def _turno(self, pregunta: str, conversacion_id: str | None, en_vivo: bool) -> Iterator[dict]:
@@ -85,13 +89,23 @@ class Agente:
             self.conversaciones.move_to_end(conversacion_id)
         yield {"tipo": "inicio", "conversacion_id": conversacion_id}
 
-        # Copia de trabajo: solo se guarda si el turno termina bien.
-        mensajes = list(self.conversaciones[conversacion_id])
+        # Copia de trabajo: se guarda al terminar el turno (si falla o se rechaza, no se guarda).
+        previos = self.conversaciones[conversacion_id]
+        mensajes = list(previos)
         mensajes.append({"role": "user", "content": pregunta})
         resultado = Respuesta(conversacion_id=conversacion_id, respuesta="", motivo_fin="")
+        try:
+            yield from self._pasos(previos, mensajes, resultado, en_vivo)
+        except GeneratorExit:  # botón Detener: main.py cierra el generador
+            self._guardar_cortado(previos, mensajes, resultado, DETENIDA)
+            raise
+        yield {"tipo": "fin", "resultado": resultado}
 
+    def _pasos(self, previos: list, mensajes: list, resultado: Respuesta, en_vivo: bool) -> Iterator[dict]:
+        """Las vueltas del bucle. Completa `mensajes` y `resultado`, y guarda la conversación al terminar."""
         for paso in range(1, self.config.max_pasos + 1):
             resultado.pasos = paso
+            resultado.respuesta = ""  # texto recibido en este paso
             yield {"tipo": "paso", "numero": paso}
             parametros = dict(
                 model=self.config.modelo,
@@ -109,7 +123,11 @@ class Agente:
                 with self.cliente.beta.messages.stream(**parametros) as flujo:
                     for evento in flujo:
                         if evento.type == "content_block_delta" and evento.delta.type == "text_delta":
+                            resultado.respuesta += evento.delta.text
                             yield {"tipo": "texto", "texto": evento.delta.text}
+                        else:
+                            # Sin texto todavía (p. ej. pensando): devuelve el control para poder detener el turno.
+                            yield {"tipo": "latido"}
                     respuesta = flujo.get_final_message()
             else:
                 respuesta = self.cliente.beta.messages.create(**parametros)
@@ -120,6 +138,7 @@ class Agente:
             mensajes.append({"role": "assistant", "content": contenido})
 
             if respuesta.stop_reason == "tool_use":
+                resultado.respuesta = ""  # ya quedó en mensajes
                 antes = len(resultado.herramientas_usadas)
                 mensajes.append({"role": "user", "content": self._ejecutar_herramientas(contenido, resultado)})
                 for usada in resultado.herramientas_usadas[antes:]:
@@ -129,18 +148,28 @@ class Agente:
                 continue
             if respuesta.stop_reason == "end_turn":
                 resultado.respuesta = _texto(respuesta)
-                self.conversaciones[conversacion_id] = mensajes
+                self.conversaciones[resultado.conversacion_id] = mensajes
             elif respuesta.stop_reason == "refusal":
                 resultado.respuesta = "El modelo no pudo responder esta pregunta por sus políticas de seguridad."
             else:
                 # max_tokens u otro motivo: se corta para no pagar la misma solicitud en bucle.
-                resultado.respuesta = _texto(respuesta) or f"Respuesta incompleta (motivo: {respuesta.stop_reason})."
-            yield {"tipo": "fin", "resultado": resultado}
+                resultado.respuesta = _texto(respuesta)
+                mensajes.pop()  # puede traer pensamiento o una herramienta a medias: solo se guarda el texto
+                self._guardar_cortado(previos, mensajes, resultado, CORTADA)
+                resultado.respuesta = resultado.respuesta or f"Respuesta incompleta (motivo: {respuesta.stop_reason})."
             return
 
         resultado.motivo_fin = "max_pasos"
         resultado.respuesta = f"Se alcanzó el máximo de {self.config.max_pasos} pasos sin una respuesta final."
-        yield {"tipo": "fin", "resultado": resultado}
+        self._guardar_cortado(previos, mensajes, resultado, CORTADA)
+
+    def _guardar_cortado(self, previos: list, mensajes: list, resultado: Respuesta, aviso: str) -> None:
+        """Guarda un turno que no llegó al final, para que Claude recuerde lo mismo que se ve en pantalla."""
+        # Si la conversación avanzó con otra pregunta o ya se descartó, no se toca.
+        if self.conversaciones.get(resultado.conversacion_id) is not previos:
+            return
+        texto = f"{resultado.respuesta.strip()}\n\n{aviso}".strip()
+        self.conversaciones[resultado.conversacion_id] = [*mensajes, {"role": "assistant", "content": texto}]
 
     def _ejecutar_herramientas(self, contenido: list, resultado: Respuesta) -> list[dict]:
         # Todos los tool_result van juntos en un solo mensaje de usuario.
